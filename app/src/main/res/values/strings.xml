@@ -1,0 +1,36 @@
+<resources>
+    <string name="app_name">Pogoda</string>
+    <string name="main_screen_title">Sprawdź pogodę</string>
+    <string name="weather_screen_title">Aktualna pogoda</string>
+    <string name="city_input_label">Nazwa miasta</string>
+    <string name="recent_cities_label">Ostatnie miasta:</string>
+    <string name="check_weather_button">Pokaż pogodę</string>
+    <string name="use_current_location_button">Pogoda dla bieżącego położenia</string>
+    <string name="refresh_button">Odśwież</string>
+    <string name="refreshing_weather">Odświeżanie…</string>
+    <string name="back_button">Wróć</string>
+    <string name="loading_weather">Pobieranie pogody…</string>
+    <string name="loading_location">Ustalanie położenia…</string>
+    <string name="last_updated">Ostatnia aktualizacja: %1$s</string>
+    <string name="offline_stale_banner">Brak połączenia z siecią. Wyświetlono ostatnią zapisaną odpowiedź – dane są nieaktualne.</string>
+    <string name="label_feels_like">Temperatura odczuwalna</string>
+    <string name="label_humidity">Wilgotność</string>
+    <string name="label_pressure">Ciśnienie</string>
+    <string name="label_wind">Prędkość wiatru</string>
+    <string name="label_clouds">Zachmurzenie</string>
+    <string name="unit_celsius">%1$.1f °C</string>
+    <string name="unit_percent">%1$d%%</string>
+    <string name="unit_hpa">%1$d hPa</string>
+    <string name="unit_ms">%1$.1f m/s</string>
+    <string name="cd_weather_icon">Ikona pogody: %1$s</string>
+    <string name="error_empty_city">Wpisz nazwę miasta.</string>
+    <string name="error_city_not_found">Nie znaleziono miasta o podanej nazwie. Sprawdź pisownię.</string>
+    <string name="error_network">Brak połączenia z internetem lub przekroczono czas oczekiwania.</string>
+    <string name="error_unauthorized">Usługa pogodowa jest chwilowo niedostępna (błąd konfiguracji).</string>
+    <string name="error_parse">Otrzymano nieprawidłową odpowiedź serwera. Spróbuj ponownie.</string>
+    <string name="error_rate_limit">Przekroczono limit zapytań do serwisu pogodowego. Odczekaj chwilę i spróbuj ponownie.</string>
+    <string name="error_server">Serwer pogodowy zgłosił błąd. Spróbuj ponownie później.</string>
+    <string name="error_location_permission">Brak uprawnień do lokalizacji. Zezwól na dostęp, aby użyć tej funkcji.</string>
+    <string name="error_location_disabled">Lokalizacja jest wyłączona na urządzeniu.</string>
+    <string name="error_location_unavailable">Nie udało się ustalić bieżącego położenia.</string>
+</resources>
