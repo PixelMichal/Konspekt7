@@ -6,7 +6,6 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.annotation.StringRes
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -35,21 +34,32 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
+import androidx.compose.material3.pulltorefresh.pullToRefresh
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import coil3.compose.AsyncImage
 import com.example.konspekt7.ui.theme.Konspekt7Theme
+import kotlinx.coroutines.delay
 import java.util.Locale
+import kotlin.time.Duration.Companion.seconds
 
 class WeatherActivity : ComponentActivity() {
 
@@ -60,27 +70,33 @@ class WeatherActivity : ComponentActivity() {
         const val RESULT_ERROR = RESULT_FIRST_USER
     }
 
+    private val weatherViewModel: WeatherViewModel by lazy {
+        ViewModelProvider(this)[WeatherViewModel::class.java]
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
 
-        val city = intent.getStringExtra(EXTRA_CITY).orEmpty()
-        val useCurrentLocation = intent.getBooleanExtra(EXTRA_USE_CURRENT_LOCATION, false)
-        val viewModel = ViewModelProvider(this)[WeatherViewModel::class.java]
-        viewModel.loadWeather(city = city, useCurrentLocation = useCurrentLocation)
-
         setContent {
             Konspekt7Theme {
-                WeatherScreen(
-                    city = city,
-                    useCurrentLocation = useCurrentLocation,
-                    uiState = viewModel.uiState,
-                    onRefresh = { viewModel.refresh() },
-                    onRefreshErrorShown = { viewModel.clearRefreshError() },
+                WeatherRoute(
                     onError = { messageResId -> returnErrorAndFinish(messageResId) },
                     onBack = { finish() },
                 )
             }
+        }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        weatherViewModel.onForeground()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (!isChangingConfigurations) {
+            weatherViewModel.onBackground()
         }
     }
 
@@ -93,11 +109,26 @@ class WeatherActivity : ComponentActivity() {
     }
 }
 
+@Composable
+fun WeatherRoute(
+    onError: (Int) -> Unit,
+    onBack: () -> Unit,
+    viewModel: WeatherViewModel = viewModel(),
+) {
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+
+    WeatherScreen(
+        uiState = uiState,
+        onRefresh = viewModel::refresh,
+        onRefreshErrorShown = viewModel::clearRefreshError,
+        onError = onError,
+        onBack = onBack,
+    )
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun WeatherScreen(
-    city: String,
-    useCurrentLocation: Boolean,
     uiState: WeatherUiState,
     onRefresh: () -> Unit,
     onRefreshErrorShown: () -> Unit,
@@ -105,16 +136,16 @@ fun WeatherScreen(
     onBack: () -> Unit,
 ) {
     val snackbarHostState = remember { SnackbarHostState() }
-    val successState = uiState as? WeatherUiState.Success
+    val pullToRefreshState = rememberPullToRefreshState()
 
-    val errorResId = (uiState as? WeatherUiState.Error)?.messageResId
-    LaunchedEffect(errorResId) {
-        if (errorResId != null) {
-            onError(errorResId)
+    val fatalErrorResId = uiState.fatalErrorResId
+    LaunchedEffect(fatalErrorResId) {
+        if (fatalErrorResId != null) {
+            onError(fatalErrorResId)
         }
     }
 
-    val refreshErrorResId = successState?.refreshErrorResId
+    val refreshErrorResId = uiState.refreshErrorResId
     val refreshErrorMessage = refreshErrorResId?.let { stringResource(it) }
     LaunchedEffect(refreshErrorMessage) {
         if (refreshErrorMessage != null) {
@@ -128,39 +159,65 @@ fun WeatherScreen(
         snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
         topBar = {
             TopAppBar(
-                title = { Text(text = stringResource(R.string.weather_screen_title)) }
+                title = { Text(text = stringResource(R.string.weather_screen_title)) },
             )
         }
     ) { innerPadding ->
-        val contentModifier = Modifier
-            .fillMaxSize()
-            .padding(innerPadding)
-            .padding(24.dp)
+        when {
+            uiState.weather != null -> {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding)
+                        .pullToRefresh(
+                            isRefreshing = uiState.isRefreshing,
+                            state = pullToRefreshState,
+                            enabled = uiState.isOnline,
+                            onRefresh = onRefresh,
+                        ),
+                ) {
+                    WeatherSuccessContent(
+                        weather = uiState.weather,
+                        lastUpdatedTime = uiState.lastUpdatedTime.orEmpty(),
+                        lastUpdatedEpochMs = uiState.lastUpdatedEpochMs,
+                        isRefreshing = uiState.isRefreshing,
+                        isOnline = uiState.isOnline,
+                        isStale = uiState.isStale,
+                        onRefresh = onRefresh,
+                        onBack = onBack,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState())
+                            .padding(24.dp),
+                    )
+                    if (uiState.isOnline || uiState.isRefreshing) {
+                        PullToRefreshDefaults.Indicator(
+                            modifier = Modifier.align(Alignment.TopCenter),
+                            isRefreshing = uiState.isRefreshing,
+                            state = pullToRefreshState,
+                        )
+                    }
+                }
+            }
 
-        when (uiState) {
-            WeatherUiState.Loading -> {
+            uiState.isLoading -> {
                 WeatherLoadingContent(
-                    city = city,
-                    useCurrentLocation = useCurrentLocation,
-                    modifier = contentModifier,
+                    city = uiState.requestedCity,
+                    useCurrentLocation = uiState.useCurrentLocation,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding)
+                        .padding(24.dp),
                 )
             }
 
-            is WeatherUiState.Success -> {
-                WeatherSuccessContent(
-                    weather = uiState.weather,
-                    lastUpdatedTime = uiState.lastUpdatedTime,
-                    iconBitmap = uiState.iconBitmap,
-                    isRefreshing = uiState.isRefreshing,
-                    isStale = uiState.isStale,
-                    onRefresh = onRefresh,
-                    onBack = onBack,
-                    modifier = contentModifier,
+            else -> {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding)
+                        .padding(24.dp),
                 )
-            }
-
-            is WeatherUiState.Error -> {
-                Box(modifier = contentModifier)
             }
         }
     }
@@ -201,36 +258,37 @@ private fun WeatherLoadingContent(
 private fun WeatherSuccessContent(
     weather: WeatherData,
     lastUpdatedTime: String,
-    iconBitmap: ImageBitmap?,
+    lastUpdatedEpochMs: Long?,
     isRefreshing: Boolean,
+    isOnline: Boolean,
     isStale: Boolean,
     onRefresh: () -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(lastUpdatedEpochMs, isOnline, isStale) {
+        if (lastUpdatedEpochMs != null && (!isOnline || isStale)) {
+            while (true) {
+                nowMs = System.currentTimeMillis()
+                delay(30.seconds)
+            }
+        }
+    }
+
     Column(
-        modifier = modifier.verticalScroll(rememberScrollState()),
+        modifier = modifier,
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        if (isStale) {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.errorContainer,
-                    contentColor = MaterialTheme.colorScheme.onErrorContainer,
-                ),
-            ) {
-                Text(
-                    text = stringResource(R.string.offline_stale_banner),
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.Medium,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(12.dp),
-                )
-            }
+        if (!isOnline) {
+            OfflineStatusBanner(
+                text = stringResource(R.string.offline_weather_banner),
+            )
+        } else if (isStale) {
+            OfflineStatusBanner(
+                text = stringResource(R.string.offline_stale_banner),
+            )
         }
 
         Text(
@@ -239,25 +297,10 @@ private fun WeatherSuccessContent(
             fontWeight = FontWeight.Bold,
         )
 
-        if (iconBitmap != null) {
-            Surface(
-                modifier = Modifier.size(104.dp),
-                shape = CircleShape,
-                color = MaterialTheme.colorScheme.secondaryContainer,
-            ) {
-                Image(
-                    bitmap = iconBitmap,
-                    contentDescription = stringResource(
-                        R.string.cd_weather_icon,
-                        weather.description,
-                    ),
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(8.dp),
-                )
-            }
-        }
+        WeatherConditionIcon(
+            iconCode = weather.iconCode,
+            description = weather.description,
+        )
 
         Text(
             text = stringResource(R.string.unit_celsius, weather.temperature),
@@ -274,11 +317,24 @@ private fun WeatherSuccessContent(
             style = MaterialTheme.typography.titleLarge,
         )
 
-        Text(
-            text = stringResource(R.string.last_updated, lastUpdatedTime),
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text(
+                text = stringResource(R.string.last_updated, lastUpdatedTime),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (lastUpdatedEpochMs != null && (!isOnline || isStale)) {
+                Text(
+                    text = formatDataAge(elapsedMs = (nowMs - lastUpdatedEpochMs).coerceAtLeast(0L)),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                    fontWeight = FontWeight.Medium,
+                )
+            }
+        }
 
         Spacer(modifier = Modifier.height(4.dp))
 
@@ -322,7 +378,7 @@ private fun WeatherSuccessContent(
 
         Button(
             onClick = onRefresh,
-            enabled = !isRefreshing,
+            enabled = isOnline && !isRefreshing,
             modifier = Modifier.fillMaxWidth(),
         ) {
             if (isRefreshing) {
@@ -343,6 +399,72 @@ private fun WeatherSuccessContent(
         ) {
             Text(text = stringResource(R.string.back_button))
         }
+    }
+}
+
+@Composable
+internal fun OfflineStatusBanner(
+    text: String,
+    modifier: Modifier = Modifier,
+) {
+    Card(
+        modifier = modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.errorContainer,
+            contentColor = MaterialTheme.colorScheme.onErrorContainer,
+        ),
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.Medium,
+            textAlign = TextAlign.Center,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+        )
+    }
+}
+
+@Composable
+private fun formatDataAge(elapsedMs: Long): String {
+    val totalMinutes = elapsedMs / 60_000L
+    return when {
+        totalMinutes < 1L -> stringResource(R.string.data_age_just_now)
+        totalMinutes < 60L -> stringResource(R.string.data_age_minutes, totalMinutes)
+        else -> stringResource(R.string.data_age_hours, totalMinutes / 60L)
+    }
+}
+
+@Composable
+private fun WeatherConditionIcon(
+    iconCode: String,
+    description: String,
+    modifier: Modifier = Modifier,
+) {
+    val iconUrl = remember(iconCode) { WeatherApi.buildIconUrl(iconCode) }
+    val contentDescription = if (description.isNotBlank()) {
+        stringResource(R.string.cd_weather_icon, description)
+    } else {
+        stringResource(R.string.cd_weather_icon_default)
+    }
+
+    Surface(
+        modifier = modifier.size(96.dp),
+        shape = CircleShape,
+        color = MaterialTheme.colorScheme.secondaryContainer,
+    ) {
+        AsyncImage(
+            model = iconUrl,
+            contentDescription = contentDescription,
+            placeholder = painterResource(R.drawable.ic_weather_placeholder),
+            error = painterResource(R.drawable.ic_weather_error),
+            fallback = painterResource(R.drawable.ic_weather_error),
+            contentScale = ContentScale.Fit,
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(8.dp),
+        )
     }
 }
 
@@ -371,9 +493,11 @@ private fun WeatherDetailRow(label: String, value: String) {
 private fun WeatherLoadingPreview() {
     Konspekt7Theme {
         WeatherScreen(
-            city = "Tarnów",
-            useCurrentLocation = false,
-            uiState = WeatherUiState.Loading,
+            uiState = WeatherUiState(
+                requestedCity = "Tarnów",
+                useCurrentLocation = false,
+                isLoading = true,
+            ),
             onRefresh = {},
             onRefreshErrorShown = {},
             onError = {},
@@ -387,9 +511,8 @@ private fun WeatherLoadingPreview() {
 private fun WeatherSuccessPreview() {
     Konspekt7Theme {
         WeatherScreen(
-            city = "Tarnów",
-            useCurrentLocation = false,
-            uiState = WeatherUiState.Success(
+            uiState = WeatherUiState(
+                requestedCity = "Tarnów",
                 weather = WeatherData(
                     cityName = "Tarnów",
                     temperature = 17.2,
@@ -402,6 +525,9 @@ private fun WeatherSuccessPreview() {
                     clouds = 20,
                 ),
                 lastUpdatedTime = "03.12.2026, 18:02:15",
+                lastUpdatedEpochMs = System.currentTimeMillis() - 12 * 60_000L,
+                isLoading = false,
+                isOnline = false,
                 isStale = true,
             ),
             onRefresh = {},

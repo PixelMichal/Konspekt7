@@ -1,77 +1,214 @@
 package com.example.konspekt7
 
 import android.app.Application
+import android.util.Log
 import androidx.annotation.StringRes
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.time.Duration.Companion.minutes
 
-sealed interface WeatherUiState {
-    data object Loading : WeatherUiState
-    data class Success(
-        val weather: WeatherData,
-        val lastUpdatedTime: String,
-        val iconBitmap: ImageBitmap? = null,
-        val isRefreshing: Boolean = false,
-        val isStale: Boolean = false,
-        @param:StringRes val refreshErrorResId: Int? = null,
-    ) : WeatherUiState
+data class WeatherUiState(
+    val requestedCity: String = "",
+    val useCurrentLocation: Boolean = false,
+    val weather: WeatherData? = null,
+    val lastUpdatedTime: String? = null,
+    val lastUpdatedEpochMs: Long? = null,
+    val isLoading: Boolean = true,
+    val isRefreshing: Boolean = false,
+    val isOnline: Boolean = true,
+    val isStale: Boolean = false,
+    @param:StringRes val fatalErrorResId: Int? = null,
+    @param:StringRes val refreshErrorResId: Int? = null,
+)
 
-    data class Error(@param:StringRes val messageResId: Int) : WeatherUiState
-}
+class WeatherViewModel(
+    application: Application,
+    savedStateHandle: SavedStateHandle,
+) : AndroidViewModel(application) {
 
-class WeatherViewModel(application: Application) : AndroidViewModel(application) {
+    companion object {
+        private const val TAG = "WeatherViewModel"
+        private val AUTO_REFRESH_INTERVAL = 5.minutes
+    }
 
-    var uiState by mutableStateOf<WeatherUiState>(WeatherUiState.Loading)
-        private set
+    private val requestedCity: String =
+        savedStateHandle.get<String>(WeatherActivity.EXTRA_CITY).orEmpty().trim()
+    private val useCurrentLocationMode: Boolean =
+        savedStateHandle.get<Boolean>(WeatherActivity.EXTRA_USE_CURRENT_LOCATION) ?: false
 
-    private var requestStarted = false
-    private var requestedCity = ""
-    private var useCurrentLocationMode = false
+    private val _uiState = MutableStateFlow(
+        WeatherUiState(
+            requestedCity = requestedCity,
+            useCurrentLocation = useCurrentLocationMode,
+            isLoading = true,
+            isOnline = NetworkMonitor.isOnlineNow(application),
+        )
+    )
+    val uiState: StateFlow<WeatherUiState> = _uiState.asStateFlow()
 
-    fun loadWeather(city: String, useCurrentLocation: Boolean = false) {
-        if (requestStarted) return
-        requestStarted = true
-        useCurrentLocationMode = useCurrentLocation
+    private var autoRefreshJob: Job? = null
+    private var networkObserverJob: Job? = null
+    private var isInForeground: Boolean = false
 
-        if (useCurrentLocation) {
-            uiState = WeatherUiState.Loading
+    init {
+        Log.d(
+            TAG,
+            "[${currentTimeFormatted()}] ViewModel initialized: city='$requestedCity', useCurrentLocation=$useCurrentLocationMode, isOnline=${_uiState.value.isOnline}"
+        )
+        loadInitialWeather()
+    }
+
+    fun onForeground() {
+        if (isInForeground) return
+        isInForeground = true
+        observeNetworkState()
+        if (_uiState.value.isOnline) {
+            startAutoRefreshLoop()
+        }
+    }
+
+    fun onBackground() {
+        if (!isInForeground) return
+        isInForeground = false
+        stopAutoRefreshLoop("app moved to background")
+        networkObserverJob?.cancel()
+        networkObserverJob = null
+        Log.d(TAG, "[${currentTimeFormatted()}] Stopped network observer (app moved to background)")
+    }
+
+    private fun observeNetworkState() {
+        if (networkObserverJob?.isActive == true) return
+        networkObserverJob = viewModelScope.launch {
+            NetworkMonitor.observeInternetAvailability(getApplication()).collect { online ->
+                val previous = _uiState.value
+                val wasOffline = !previous.isOnline
+                Log.d(
+                    TAG,
+                    "[${currentTimeFormatted()}] Connectivity changed: isOnline=$online (wasOffline=$wasOffline)"
+                )
+
+                _uiState.update { it.copy(isOnline = online) }
+
+                if (!online) {
+                    stopAutoRefreshLoop("network lost")
+                } else {
+                    startAutoRefreshLoop()
+                    if (wasOffline) {
+                        if (previous.weather != null) {
+                            Log.d(
+                                TAG,
+                                "[${currentTimeFormatted()}] Network restored - refreshing weather automatically"
+                            )
+                            performRefresh(source = "network-restored")
+                        } else if (!previous.isLoading) {
+                            Log.d(
+                                TAG,
+                                "[${currentTimeFormatted()}] Network restored - loading initial weather"
+                            )
+                            loadInitialWeather()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun startAutoRefreshLoop() {
+        if (!isInForeground || !_uiState.value.isOnline) return
+        if (autoRefreshJob?.isActive == true) return
+        Log.d(TAG, "[${currentTimeFormatted()}] Auto-refresh countdown started (every 5 min)")
+        autoRefreshJob = viewModelScope.launch {
+            while (true) {
+                delay(AUTO_REFRESH_INTERVAL)
+                val current = _uiState.value
+                if (current.weather != null && current.isOnline) {
+                    Log.d(TAG, "[${currentTimeFormatted()}] Auto-refresh triggered (5 min elapsed)")
+                    performRefresh(source = "auto-5min")
+                }
+            }
+        }
+    }
+
+    private fun stopAutoRefreshLoop(reason: String) {
+        if (autoRefreshJob == null) return
+        autoRefreshJob?.cancel()
+        autoRefreshJob = null
+        Log.d(TAG, "[${currentTimeFormatted()}] Auto-refresh paused ($reason)")
+    }
+
+    private fun loadInitialWeather() {
+        if (!NetworkMonitor.isOnlineNow(getApplication())) {
+            Log.d(TAG, "[${currentTimeFormatted()}] Offline before initial request - checking cache")
+            _uiState.update { it.copy(isOnline = false, isLoading = true, fatalErrorResId = null) }
             viewModelScope.launch {
-                val result = fetchCurrentLocationWeather()
-                applyInitialResult(result)
+                applyInitialResult(Outcome.FromApi(WeatherResult.NetworkError))
             }
             return
         }
 
-        val trimmedCity = city.trim()
-        requestedCity = trimmedCity
-        if (trimmedCity.isEmpty()) {
-            uiState = WeatherUiState.Error(R.string.error_empty_city)
+        if (useCurrentLocationMode) {
+            _uiState.update { it.copy(isLoading = true, fatalErrorResId = null) }
+            viewModelScope.launch {
+                Log.d(TAG, "[${currentTimeFormatted()}] Initial weather request (current location)")
+                val outcome = fetchCurrentLocationWeather()
+                applyInitialResult(outcome)
+            }
             return
         }
 
-        uiState = WeatherUiState.Loading
+        if (requestedCity.isEmpty()) {
+            _uiState.update {
+                it.copy(
+                    isLoading = false,
+                    fatalErrorResId = R.string.error_empty_city,
+                )
+            }
+            return
+        }
+
+        _uiState.update { it.copy(isLoading = true, fatalErrorResId = null) }
         viewModelScope.launch {
-            val result = WeatherApi.fetchWeather(trimmedCity)
+            Log.d(TAG, "[${currentTimeFormatted()}] Initial weather request for '$requestedCity'")
+            val result = WeatherApi.fetchWeather(requestedCity)
             applyInitialResult(Outcome.FromApi(result))
         }
     }
 
     fun refresh() {
-        val currentState = uiState as? WeatherUiState.Success ?: return
-        if (currentState.isRefreshing) return
+        val currentState = _uiState.value
+        if (!currentState.isOnline) {
+            Log.d(TAG, "[${currentTimeFormatted()}] Manual refresh ignored - offline")
+            return
+        }
+        if (currentState.weather == null || currentState.isRefreshing) return
         if (!useCurrentLocationMode && requestedCity.isEmpty()) return
 
-        uiState = currentState.copy(isRefreshing = true, refreshErrorResId = null)
         viewModelScope.launch {
+            performRefresh(source = "manual")
+        }
+    }
+
+    private suspend fun performRefresh(source: String) {
+        val currentState = _uiState.value
+        if (!currentState.isOnline || currentState.weather == null || currentState.isRefreshing) {
+            return
+        }
+        if (!useCurrentLocationMode && requestedCity.isEmpty()) return
+
+        Log.d(TAG, "[${currentTimeFormatted()}] Starting refresh (source=$source)")
+        _uiState.update { it.copy(isRefreshing = true, refreshErrorResId = null) }
+        try {
             val outcome = if (useCurrentLocationMode) {
                 fetchCurrentLocationWeather()
             } else {
@@ -82,12 +219,11 @@ class WeatherViewModel(application: Application) : AndroidViewModel(application)
                 is Outcome.FromApi -> {
                     when (val result = outcome.result) {
                         is WeatherResult.Success -> {
-                            applyRefreshSuccess(currentState, result.data, result.rawJson)
+                            applyRefreshSuccess(result.data, result.rawJson)
                         }
 
                         WeatherResult.NetworkError -> {
                             applyRefreshError(
-                                fallbackState = currentState,
                                 errorResId = R.string.error_network,
                                 markStale = true,
                             )
@@ -95,7 +231,6 @@ class WeatherViewModel(application: Application) : AndroidViewModel(application)
 
                         else -> {
                             applyRefreshError(
-                                fallbackState = currentState,
                                 errorResId = mapErrorResId(result),
                                 markStale = false,
                             )
@@ -105,19 +240,23 @@ class WeatherViewModel(application: Application) : AndroidViewModel(application)
 
                 is Outcome.LocationFailed -> {
                     applyRefreshError(
-                        fallbackState = currentState,
                         errorResId = outcome.errorResId,
                         markStale = false,
                     )
                 }
             }
+        } finally {
+            _uiState.update { it.copy(isRefreshing = false) }
         }
     }
 
     fun clearRefreshError() {
-        val currentState = uiState as? WeatherUiState.Success ?: return
-        if (currentState.refreshErrorResId != null) {
-            uiState = currentState.copy(refreshErrorResId = null)
+        _uiState.update { state ->
+            if (state.refreshErrorResId != null) {
+                state.copy(refreshErrorResId = null)
+            } else {
+                state
+            }
         }
     }
 
@@ -156,94 +295,105 @@ class WeatherViewModel(application: Application) : AndroidViewModel(application)
             is Outcome.FromApi -> {
                 when (val result = outcome.result) {
                     is WeatherResult.Success -> {
-                        val updatedAt = currentTimeFormatted()
+                        val nowMs = System.currentTimeMillis()
+                        val updatedAt = formatTime(nowMs)
                         CityPreferences.saveLastCity(getApplication(), result.data.cityName)
                         WeatherCache.saveLastResponse(
                             context = getApplication(),
                             rawJson = result.rawJson,
                             updatedAt = updatedAt,
+                            updatedEpochMs = nowMs,
                         )
-                        uiState = WeatherUiState.Success(
-                            weather = result.data,
-                            lastUpdatedTime = updatedAt,
-                            isStale = false,
-                        )
-                        fetchAndAttachIcon(result.data, updatedAt)
+                        _uiState.update {
+                            it.copy(
+                                weather = result.data,
+                                lastUpdatedTime = updatedAt,
+                                lastUpdatedEpochMs = nowMs,
+                                isLoading = false,
+                                isStale = false,
+                                fatalErrorResId = null,
+                            )
+                        }
                     }
 
                     WeatherResult.NetworkError -> {
                         val cached = WeatherCache.getLastResponse(getApplication())
-                        uiState = if (cached != null) {
-                            WeatherUiState.Success(
-                                weather = cached.weather,
-                                lastUpdatedTime = cached.updatedAt,
-                                iconBitmap = cached.iconBitmap?.asImageBitmap(),
-                                isStale = true,
-                            )
+                        if (cached != null) {
+                            _uiState.update {
+                                it.copy(
+                                    weather = cached.weather,
+                                    lastUpdatedTime = cached.updatedAt,
+                                    lastUpdatedEpochMs = cached.updatedEpochMs,
+                                    isLoading = false,
+                                    isStale = true,
+                                    fatalErrorResId = null,
+                                )
+                            }
                         } else {
-                            WeatherUiState.Error(R.string.error_network)
+                            _uiState.update {
+                                it.copy(
+                                    isLoading = false,
+                                    fatalErrorResId = R.string.error_network,
+                                )
+                            }
                         }
                     }
 
                     else -> {
-                        uiState = WeatherUiState.Error(mapErrorResId(result))
+                        _uiState.update {
+                            it.copy(
+                                isLoading = false,
+                                fatalErrorResId = mapErrorResId(result),
+                            )
+                        }
                     }
                 }
             }
 
             is Outcome.LocationFailed -> {
-                uiState = WeatherUiState.Error(outcome.errorResId)
+                _uiState.update {
+                    it.copy(
+                        isLoading = false,
+                        fatalErrorResId = outcome.errorResId,
+                    )
+                }
             }
         }
     }
 
     private suspend fun applyRefreshSuccess(
-        fallbackState: WeatherUiState.Success,
         newWeather: WeatherData,
         rawJson: String,
     ) {
-        val updatedAt = currentTimeFormatted()
+        val nowMs = System.currentTimeMillis()
+        val updatedAt = formatTime(nowMs)
         CityPreferences.saveLastCity(getApplication(), newWeather.cityName)
         WeatherCache.saveLastResponse(
             context = getApplication(),
             rawJson = rawJson,
             updatedAt = updatedAt,
+            updatedEpochMs = nowMs,
         )
-        val latest = uiState as? WeatherUiState.Success ?: fallbackState
-        uiState = latest.copy(
-            weather = newWeather,
-            lastUpdatedTime = updatedAt,
-            iconBitmap = if (newWeather.iconCode == latest.weather.iconCode) {
-                latest.iconBitmap
-            } else {
-                null
-            },
-            isRefreshing = false,
-            isStale = false,
-            refreshErrorResId = null,
-        )
-        fetchAndAttachIcon(newWeather, updatedAt)
+        _uiState.update { current ->
+            current.copy(
+                weather = newWeather,
+                lastUpdatedTime = updatedAt,
+                lastUpdatedEpochMs = nowMs,
+                isStale = false,
+                refreshErrorResId = null,
+            )
+        }
     }
 
     private fun applyRefreshError(
-        fallbackState: WeatherUiState.Success,
         @StringRes errorResId: Int,
         markStale: Boolean,
     ) {
-        val latest = uiState as? WeatherUiState.Success ?: fallbackState
-        uiState = latest.copy(
-            isRefreshing = false,
-            isStale = latest.isStale || markStale,
-            refreshErrorResId = errorResId,
-        )
-    }
-
-    private suspend fun fetchAndAttachIcon(weather: WeatherData, updatedAt: String) {
-        val bitmap = WeatherApi.fetchWeatherIcon(weather.iconCode) ?: return
-        WeatherCache.saveLastIcon(getApplication(), bitmap)
-        val latest = uiState as? WeatherUiState.Success ?: return
-        if (!latest.isStale && latest.lastUpdatedTime == updatedAt && latest.weather == weather) {
-            uiState = latest.copy(iconBitmap = bitmap.asImageBitmap())
+        _uiState.update { current ->
+            current.copy(
+                isStale = current.isStale || markStale,
+                refreshErrorResId = errorResId,
+            )
         }
     }
 
@@ -258,8 +408,10 @@ class WeatherViewModel(application: Application) : AndroidViewModel(application)
         is WeatherResult.Success -> R.string.error_server
     }
 
-    private fun currentTimeFormatted(): String {
+    private fun currentTimeFormatted(): String = formatTime(System.currentTimeMillis())
+
+    private fun formatTime(epochMs: Long): String {
         val formatter = SimpleDateFormat("dd.MM.yyyy, HH:mm:ss", Locale.getDefault())
-        return formatter.format(Date())
+        return formatter.format(Date(epochMs))
     }
 }

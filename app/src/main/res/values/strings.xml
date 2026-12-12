@@ -12,6 +12,11 @@
     <string name="loading_weather">Pobieranie pogody…</string>
     <string name="loading_location">Ustalanie położenia…</string>
     <string name="last_updated">Ostatnia aktualizacja: %1$s</string>
+    <string name="data_age_just_now">Dane sprzed mniej niż minuty</string>
+    <string name="data_age_minutes">Dane sprzed %1$d min</string>
+    <string name="data_age_hours">Dane sprzed %1$d godz.</string>
+    <string name="offline_search_banner">Brak połączenia z internetem – wyszukiwanie niedostępne.</string>
+    <string name="offline_weather_banner">Brak połączenia z internetem – odświeżanie niedostępne.</string>
     <string name="offline_stale_banner">Brak połączenia z siecią. Wyświetlono ostatnią zapisaną odpowiedź – dane są nieaktualne.</string>
     <string name="label_feels_like">Temperatura odczuwalna</string>
     <string name="label_humidity">Wilgotność</string>
@@ -23,6 +28,7 @@
     <string name="unit_hpa">%1$d hPa</string>
     <string name="unit_ms">%1$.1f m/s</string>
     <string name="cd_weather_icon">Ikona pogody: %1$s</string>
+    <string name="cd_weather_icon_default">Ikona warunków pogodowych</string>
     <string name="error_empty_city">Wpisz nazwę miasta.</string>
     <string name="error_city_not_found">Nie znaleziono miasta o podanej nazwie. Sprawdź pisownię.</string>
     <string name="error_network">Brak połączenia z internetem lub przekroczono czas oczekiwania.</string>

@@ -27,7 +27,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -39,6 +38,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.konspekt7.ui.theme.Konspekt7Theme
 
 class MainActivity : ComponentActivity() {
@@ -56,17 +56,22 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun MainScreen() {
     val context = LocalContext.current
+    val appContext = remember(context) { context.applicationContext }
+    val isOnline by remember(appContext) {
+        NetworkMonitor.observeInternetAvailability(appContext)
+    }.collectAsStateWithLifecycle(initialValue = NetworkMonitor.isOnlineNow(appContext))
+
     var city by rememberSaveable { mutableStateOf("") }
     var initializedFromStore by rememberSaveable { mutableStateOf(false) }
-    val recentCities by remember(context) {
-        CityPreferences.recentCitiesFlow(context)
-    }.collectAsState(initial = emptyList())
+    val recentCities by remember(appContext) {
+        CityPreferences.recentCitiesFlow(appContext)
+    }.collectAsStateWithLifecycle(initialValue = emptyList())
     var errorMessage by rememberSaveable { mutableStateOf<String?>(null) }
     var isLaunching by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         if (!initializedFromStore) {
-            val savedCity = CityPreferences.getLastCity(context)
+            val savedCity = CityPreferences.getLastCity(appContext)
             if (city.isEmpty() && savedCity.isNotEmpty()) {
                 city = savedCity
             }
@@ -86,7 +91,7 @@ fun MainScreen() {
     }
 
     val launchWeatherForCity = { targetCity: String ->
-        if (!isLaunching) {
+        if (isOnline && !isLaunching) {
             isLaunching = true
             errorMessage = null
             val intent = Intent(context, WeatherActivity::class.java).apply {
@@ -97,7 +102,7 @@ fun MainScreen() {
     }
 
     val launchWeatherForLocation = {
-        if (!isLaunching) {
+        if (isOnline && !isLaunching) {
             isLaunching = true
             errorMessage = null
             val intent = Intent(context, WeatherActivity::class.java).apply {
@@ -124,6 +129,7 @@ fun MainScreen() {
         city = city,
         recentCities = recentCities,
         errorMessage = errorMessage,
+        isOnline = isOnline,
         isLaunching = isLaunching,
         onCityChange = { newValue ->
             city = newValue
@@ -137,7 +143,7 @@ fun MainScreen() {
         },
         onSearchCity = launchWeatherForCity,
         onUseCurrentLocation = {
-            if (!isLaunching) {
+            if (isOnline && !isLaunching) {
                 if (LocationHelper.hasLocationPermission(context)) {
                     launchWeatherForLocation()
                 } else {
@@ -159,6 +165,7 @@ fun CityInputScreen(
     city: String,
     recentCities: List<String>,
     errorMessage: String?,
+    isOnline: Boolean,
     isLaunching: Boolean,
     onCityChange: (String) -> Unit,
     onSuggestionClick: (String) -> Unit,
@@ -167,7 +174,7 @@ fun CityInputScreen(
 ) {
     val submitCity = {
         val trimmed = city.trim()
-        if (trimmed.isNotEmpty() && !isLaunching) {
+        if (isOnline && trimmed.isNotEmpty() && !isLaunching) {
             onSearchCity(trimmed)
         }
     }
@@ -187,6 +194,12 @@ fun CityInputScreen(
                 .padding(24.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
+            if (!isOnline) {
+                OfflineStatusBanner(
+                    text = stringResource(R.string.offline_search_banner),
+                )
+            }
+
             OutlinedTextField(
                 value = city,
                 onValueChange = onCityChange,
@@ -214,8 +227,9 @@ fun CityInputScreen(
                     ) {
                         recentCities.forEach { suggestedCity ->
                             SuggestionChip(
+                                enabled = isOnline && !isLaunching,
                                 onClick = {
-                                    if (!isLaunching) {
+                                    if (isOnline && !isLaunching) {
                                         onSuggestionClick(suggestedCity)
                                     }
                                 },
@@ -228,7 +242,7 @@ fun CityInputScreen(
 
             Button(
                 onClick = submitCity,
-                enabled = city.isNotBlank() && !isLaunching,
+                enabled = isOnline && city.isNotBlank() && !isLaunching,
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Text(text = stringResource(R.string.check_weather_button))
@@ -236,7 +250,7 @@ fun CityInputScreen(
 
             OutlinedButton(
                 onClick = onUseCurrentLocation,
-                enabled = !isLaunching,
+                enabled = isOnline && !isLaunching,
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Text(text = stringResource(R.string.use_current_location_button))
@@ -253,6 +267,7 @@ private fun CityInputScreenPreview() {
             city = "Tarnoww",
             recentCities = listOf("Tarnów", "Zielona Góra", "Kraków"),
             errorMessage = "Nie znaleziono miasta o podanej nazwie. Sprawdź pisownię.",
+            isOnline = false,
             isLaunching = false,
             onCityChange = {},
             onSuggestionClick = {},

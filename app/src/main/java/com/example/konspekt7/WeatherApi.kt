@@ -1,18 +1,67 @@
 package com.example.konspekt7
 
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.util.Log
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
-import org.json.JSONException
-import org.json.JSONObject
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.SerializationException
+import kotlinx.serialization.json.Json
+import okhttp3.MediaType.Companion.toMediaType
+import retrofit2.HttpException
+import retrofit2.Retrofit
+import retrofit2.converter.kotlinx.serialization.asConverterFactory
+import retrofit2.http.GET
+import retrofit2.http.Query
 import java.io.IOException
-import java.net.HttpURLConnection
-import java.net.URL
-import java.net.URLEncoder
-import java.nio.charset.StandardCharsets
 import java.util.Locale
+
+@Serializable
+data class WeatherResponse(
+    val name: String = "",
+    val weather: List<WeatherConditionDto> = emptyList(),
+    val main: MainWeatherDto,
+    val wind: WindDto? = null,
+    val clouds: CloudsDto? = null,
+) {
+    fun toWeatherData(fallbackCity: String = ""): WeatherData {
+        val condition = weather.firstOrNull()
+        return WeatherData(
+            cityName = name.ifBlank { fallbackCity },
+            temperature = main.temp,
+            feelsLike = main.feelsLike ?: Double.NaN,
+            description = condition?.description.orEmpty(),
+            iconCode = condition?.icon.orEmpty(),
+            humidity = main.humidity,
+            pressure = main.pressure,
+            windSpeed = wind?.speed ?: 0.0,
+            clouds = clouds?.all ?: 0,
+        )
+    }
+}
+
+@Serializable
+data class WeatherConditionDto(
+    val description: String = "",
+    val icon: String = "",
+)
+
+@Serializable
+data class MainWeatherDto(
+    val temp: Double,
+    @SerialName("feels_like")
+    val feelsLike: Double? = null,
+    val humidity: Int = 0,
+    val pressure: Int = 0,
+)
+
+@Serializable
+data class WindDto(
+    val speed: Double = 0.0,
+)
+
+@Serializable
+data class CloudsDto(
+    val all: Int = 0,
+)
 
 data class WeatherData(
     val cityName: String,
@@ -40,161 +89,100 @@ sealed interface WeatherResult {
     data class ServerError(val code: Int) : WeatherResult
 }
 
+interface OpenWeatherService {
+    @GET("weather")
+    suspend fun getWeatherByCity(
+        @Query("q") city: String,
+        @Query("appid") apiKey: String = BuildConfig.OPENWEATHER_API_KEY,
+        @Query("units") units: String = "metric",
+        @Query("lang") lang: String = defaultApiLanguage(),
+    ): WeatherResponse
+
+    @GET("weather")
+    suspend fun getWeatherByCoordinates(
+        @Query("lat") latitude: Double,
+        @Query("lon") longitude: Double,
+        @Query("appid") apiKey: String = BuildConfig.OPENWEATHER_API_KEY,
+        @Query("units") units: String = "metric",
+        @Query("lang") lang: String = defaultApiLanguage(),
+    ): WeatherResponse
+}
+
+private fun defaultApiLanguage(): String = Locale.getDefault().language.ifBlank { "pl" }
+
 object WeatherApi {
     private const val TAG = "WeatherApi"
-    private const val BASE_URL = "https://api.openweathermap.org/data/2.5/weather"
+    private const val BASE_URL = "https://api.openweathermap.org/data/2.5/"
     private const val ICON_BASE_URL = "https://openweathermap.org/img/wn"
-    private const val HTTP_TOO_MANY_REQUESTS = 429
-    private const val CONNECT_TIMEOUT_MS = 10_000
-    private const val READ_TIMEOUT_MS = 10_000
 
-    suspend fun fetchWeather(city: String): WeatherResult = withContext(Dispatchers.IO) {
-        val encodedCity = URLEncoder.encode(city.trim(), StandardCharsets.UTF_8.name())
-        val lang = Locale.getDefault().language.ifBlank { "pl" }
-        val urlString =
-            "$BASE_URL?q=$encodedCity&appid=${BuildConfig.OPENWEATHER_API_KEY}&units=metric&lang=$lang"
-        fetchWeatherFromUrl(
-            urlString = urlString,
-            logLabel = city,
-            fallbackCity = city,
-        )
+    internal val json = Json {
+        ignoreUnknownKeys = true
+    }
+
+    private val service: OpenWeatherService = Retrofit.Builder()
+        .baseUrl(BASE_URL)
+        .addConverterFactory(json.asConverterFactory("application/json".toMediaType()))
+        .build()
+        .create(OpenWeatherService::class.java)
+
+    fun buildIconUrl(iconCode: String): String? {
+        val trimmedCode = iconCode.trim()
+        if (trimmedCode.isEmpty()) return null
+        return "$ICON_BASE_URL/$trimmedCode@4x.png"
+    }
+
+    suspend fun fetchWeather(city: String): WeatherResult {
+        val trimmedCity = city.trim()
+        return executeWeatherRequest(
+            logLabel = trimmedCity,
+            fallbackCity = trimmedCity,
+        ) {
+            service.getWeatherByCity(city = trimmedCity)
+        }
     }
 
     suspend fun fetchWeatherByCoordinates(
         latitude: Double,
         longitude: Double,
-    ): WeatherResult = withContext(Dispatchers.IO) {
-        val lang = Locale.getDefault().language.ifBlank { "pl" }
-        val urlString = String.format(
-            Locale.US,
-            "%s?lat=%f&lon=%f&appid=%s&units=metric&lang=%s",
-            BASE_URL,
-            latitude,
-            longitude,
-            BuildConfig.OPENWEATHER_API_KEY,
-            lang,
-        )
-        fetchWeatherFromUrl(
-            urlString = urlString,
-            logLabel = "$latitude,$longitude",
-            fallbackCity = "",
-        )
+    ): WeatherResult = executeWeatherRequest(
+        logLabel = "$latitude,$longitude",
+        fallbackCity = "",
+    ) {
+        service.getWeatherByCoordinates(latitude = latitude, longitude = longitude)
     }
 
-    private fun fetchWeatherFromUrl(
-        urlString: String,
+    private suspend fun executeWeatherRequest(
         logLabel: String,
         fallbackCity: String,
+        request: suspend () -> WeatherResponse,
     ): WeatherResult {
-        var connection: HttpURLConnection? = null
         return try {
-            connection = (URL(urlString).openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = CONNECT_TIMEOUT_MS
-                readTimeout = READ_TIMEOUT_MS
+            Log.d(TAG, "Sending weather request for '$logLabel'")
+            val response = request()
+            Log.d(TAG, "Weather loaded for '$logLabel': $response")
+            WeatherResult.Success(
+                data = response.toWeatherData(fallbackCity = fallbackCity),
+                rawJson = json.encodeToString(response),
+            )
+        } catch (e: HttpException) {
+            Log.w(TAG, "HTTP ${e.code()} for '$logLabel'", e)
+            when (e.code()) {
+                404 -> WeatherResult.CityNotFound
+                401 -> WeatherResult.Unauthorized
+                429 -> WeatherResult.RateLimitExceeded
+                else -> WeatherResult.ServerError(e.code())
             }
-
-            val responseCode = connection.responseCode
-            Log.d(TAG, "HTTP $responseCode for '$logLabel'")
-
-            when (responseCode) {
-                in 200..299 -> {
-                    val rawResponse = connection.inputStream.bufferedReader().use { it.readText() }
-                    Log.d(TAG, "Body for '$logLabel': $rawResponse")
-                    WeatherResult.Success(
-                        data = parseWeatherJson(rawResponse, fallbackCity = fallbackCity),
-                        rawJson = rawResponse,
-                    )
-                }
-
-                HttpURLConnection.HTTP_NOT_FOUND -> {
-                    Log.w(TAG, "Location/city not found (HTTP 404): '$logLabel'")
-                    WeatherResult.CityNotFound
-                }
-
-                HttpURLConnection.HTTP_UNAUTHORIZED -> {
-                    Log.e(
-                        TAG,
-                        "OpenWeather API key rejected (HTTP 401). Check OPENWEATHER_API_KEY in local.properties."
-                    )
-                    WeatherResult.Unauthorized
-                }
-
-                HTTP_TOO_MANY_REQUESTS -> {
-                    val errorBody = connection.errorStream?.bufferedReader()?.use { it.readText() }
-                    Log.w(TAG, "Rate limit exceeded (HTTP 429) for '$logLabel': $errorBody")
-                    WeatherResult.RateLimitExceeded
-                }
-
-                else -> {
-                    val errorBody = connection.errorStream?.bufferedReader()?.use { it.readText() }
-                    Log.e(TAG, "Unexpected HTTP $responseCode for '$logLabel': $errorBody")
-                    WeatherResult.ServerError(responseCode)
-                }
-            }
-        } catch (e: JSONException) {
+        } catch (e: SerializationException) {
             Log.e(TAG, "Failed to parse JSON response for '$logLabel'", e)
             WeatherResult.ParseError
         } catch (e: IOException) {
             Log.e(TAG, "Network error or timeout for '$logLabel'", e)
             WeatherResult.NetworkError
-        } finally {
-            connection?.disconnect()
-        }
-    }
-
-    suspend fun fetchWeatherIcon(iconCode: String): Bitmap? = withContext(Dispatchers.IO) {
-        val trimmedCode = iconCode.trim()
-        if (trimmedCode.isEmpty()) return@withContext null
-
-        val encodedCode = URLEncoder.encode(trimmedCode, StandardCharsets.UTF_8.name())
-        val urlString = "$ICON_BASE_URL/$encodedCode@4x.png"
-
-        var connection: HttpURLConnection? = null
-        try {
-            connection = (URL(urlString).openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = CONNECT_TIMEOUT_MS
-                readTimeout = READ_TIMEOUT_MS
-            }
-
-            val responseCode = connection.responseCode
-            if (responseCode in 200..299) {
-                connection.inputStream.use { input ->
-                    BitmapFactory.decodeStream(input)
-                }
-            } else {
-                Log.w(TAG, "Failed to fetch icon '$trimmedCode': HTTP $responseCode")
-                null
-            }
-        } catch (e: IOException) {
-            Log.w(TAG, "Network error while fetching icon '$trimmedCode'", e)
-            null
-        } finally {
-            connection?.disconnect()
         }
     }
 
     internal fun parseWeatherJson(rawJson: String, fallbackCity: String = ""): WeatherData {
-        val root = JSONObject(rawJson)
-        val weatherArray = root.getJSONArray("weather")
-        val weatherObject = if (weatherArray.length() > 0) weatherArray.getJSONObject(0) else null
-        val description = weatherObject?.optString("description", "").orEmpty()
-        val iconCode = weatherObject?.optString("icon", "").orEmpty()
-        val main = root.getJSONObject("main")
-        val wind = root.optJSONObject("wind")
-        val clouds = root.optJSONObject("clouds")
-
-        return WeatherData(
-            cityName = root.optString("name", fallbackCity).ifBlank { fallbackCity },
-            temperature = main.getDouble("temp"),
-            feelsLike = main.optDouble("feels_like", Double.NaN),
-            description = description,
-            iconCode = iconCode,
-            humidity = main.optInt("humidity", 0),
-            pressure = main.optInt("pressure", 0),
-            windSpeed = wind?.optDouble("speed", 0.0) ?: 0.0,
-            clouds = clouds?.optInt("all", 0) ?: 0,
-        )
+        return json.decodeFromString<WeatherResponse>(rawJson)
+            .toWeatherData(fallbackCity = fallbackCity)
     }
 }
