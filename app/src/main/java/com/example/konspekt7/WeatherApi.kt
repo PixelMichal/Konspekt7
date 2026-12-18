@@ -141,12 +141,15 @@ object WeatherApi {
         }
     }
 
+    internal fun formatCoordinatesLabel(latitude: Double, longitude: Double): String =
+        String.format(Locale.US, "%.4f, %.4f", latitude, longitude)
+
     suspend fun fetchWeatherByCoordinates(
         latitude: Double,
         longitude: Double,
     ): WeatherResult = executeWeatherRequest(
         logLabel = "$latitude,$longitude",
-        fallbackCity = "",
+        fallbackCity = formatCoordinatesLabel(latitude, longitude),
     ) {
         service.getWeatherByCoordinates(latitude = latitude, longitude = longitude)
     }

@@ -219,7 +219,11 @@ class WeatherViewModel(
                 is Outcome.FromApi -> {
                     when (val result = outcome.result) {
                         is WeatherResult.Success -> {
-                            applyRefreshSuccess(result.data, result.rawJson)
+                            applyRefreshSuccess(
+                                newWeather = result.data,
+                                rawJson = result.rawJson,
+                                coordinates = outcome.coordinates,
+                            )
                         }
 
                         WeatherResult.NetworkError -> {
@@ -261,30 +265,45 @@ class WeatherViewModel(
     }
 
     private sealed interface Outcome {
-        data class FromApi(val result: WeatherResult) : Outcome
+        data class FromApi(
+            val result: WeatherResult,
+            val coordinates: CachedCoordinates? = null,
+        ) : Outcome
         data class LocationFailed(@param:StringRes val errorResId: Int) : Outcome
     }
 
     private suspend fun fetchCurrentLocationWeather(): Outcome {
         return when (val location = LocationHelper.getCurrentLocation(getApplication())) {
             is LocationResult.Success -> {
+                Log.d(
+                    TAG,
+                    "[${currentTimeFormatted()}] Requesting weather for coordinates: lat=${location.latitude}, lon=${location.longitude}",
+                )
+                val coords = CachedCoordinates(
+                    latitude = location.latitude,
+                    longitude = location.longitude,
+                )
                 Outcome.FromApi(
-                    WeatherApi.fetchWeatherByCoordinates(
+                    result = WeatherApi.fetchWeatherByCoordinates(
                         latitude = location.latitude,
                         longitude = location.longitude,
-                    )
+                    ),
+                    coordinates = coords,
                 )
             }
 
             LocationResult.PermissionDenied -> {
+                Log.w(TAG, "[${currentTimeFormatted()}] Location failed: permission denied")
                 Outcome.LocationFailed(R.string.error_location_permission)
             }
 
             LocationResult.ProviderDisabled -> {
+                Log.w(TAG, "[${currentTimeFormatted()}] Location failed: location services disabled")
                 Outcome.LocationFailed(R.string.error_location_disabled)
             }
 
             LocationResult.Unavailable -> {
+                Log.w(TAG, "[${currentTimeFormatted()}] Location failed: location unavailable (null)")
                 Outcome.LocationFailed(R.string.error_location_unavailable)
             }
         }
@@ -297,12 +316,15 @@ class WeatherViewModel(
                     is WeatherResult.Success -> {
                         val nowMs = System.currentTimeMillis()
                         val updatedAt = formatTime(nowMs)
-                        CityPreferences.saveLastCity(getApplication(), result.data.cityName)
+                        if (!useCurrentLocationMode) {
+                            CityPreferences.saveLastCity(getApplication(), result.data.cityName)
+                        }
                         WeatherCache.saveLastResponse(
                             context = getApplication(),
                             rawJson = result.rawJson,
                             updatedAt = updatedAt,
                             updatedEpochMs = nowMs,
+                            coordinates = outcome.coordinates,
                         )
                         _uiState.update {
                             it.copy(
@@ -364,15 +386,19 @@ class WeatherViewModel(
     private suspend fun applyRefreshSuccess(
         newWeather: WeatherData,
         rawJson: String,
+        coordinates: CachedCoordinates? = null,
     ) {
         val nowMs = System.currentTimeMillis()
         val updatedAt = formatTime(nowMs)
-        CityPreferences.saveLastCity(getApplication(), newWeather.cityName)
+        if (!useCurrentLocationMode) {
+            CityPreferences.saveLastCity(getApplication(), newWeather.cityName)
+        }
         WeatherCache.saveLastResponse(
             context = getApplication(),
             rawJson = rawJson,
             updatedAt = updatedAt,
             updatedEpochMs = nowMs,
+            coordinates = coordinates,
         )
         _uiState.update { current ->
             current.copy(

@@ -39,4 +39,21 @@
     <string name="error_location_permission">Brak uprawnień do lokalizacji. Zezwól na dostęp, aby użyć tej funkcji.</string>
     <string name="error_location_disabled">Lokalizacja jest wyłączona na urządzeniu.</string>
     <string name="error_location_unavailable">Nie udało się ustalić bieżącego położenia.</string>
+    <string name="location_rationale_title">Dostęp do położenia</string>
+    <string name="location_rationale_message">Aplikacja potrzebuje dostępu do położenia urządzenia, aby pobrać aktualną pogodę dla miejsca, w którym obecnie się znajdujesz. Możesz przyznać położenie dokładne lub przybliżone.</string>
+    <string name="location_rationale_confirm">Kontynuuj</string>
+    <string name="location_rationale_dismiss">Anuluj</string>
+    <string name="error_open_settings">Nie udało się otworzyć ustawień systemowych aplikacji.</string>
+    <string name="notification_channel_name">Zmiany pogody</string>
+    <string name="notification_channel_description">Powiadomienia o zauważalnych zmianach warunków pogodowych</string>
+    <string name="notifications_section_title">Powiadomienia o zmianie pogody</string>
+    <string name="run_background_sync_now_button">Sprawdź zmianę pogody teraz</string>
+    <string name="background_sync_enqueued_message">Uruchomiono jednorazowe sprawdzenie pogody w tle.</string>
+    <string name="notification_title_change">Zmiana pogody: %1$s</string>
+    <string name="notification_title_change_default">Zmiana warunków pogodowych</string>
+    <string name="notification_body_change">Z %1$.1f °C na %2$.1f °C (%3$s)</string>
+    <string name="notification_rationale_title">Zgoda na powiadomienia</string>
+    <string name="notification_rationale_message">Aplikacja potrzebuje uprawnienia do powiadomień, aby informować o zauważalnej zmianie pogody, gdy z niej nie korzystasz.</string>
+    <string name="error_notification_permission">Brak zgody na powiadomienia. Pozostałe funkcje aplikacji działają bez zmian.</string>
+    <string name="error_notifications_disabled_in_system">Powiadomienia lub kanał są wyłączone w ustawieniach systemowych.</string>
 </resources>

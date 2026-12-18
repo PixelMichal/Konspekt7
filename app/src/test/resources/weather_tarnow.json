@@ -1,0 +1,46 @@
+{
+  "coord": {
+    "lon": 20.9858,
+    "lat": 50.0121
+  },
+  "weather": [
+    {
+      "id": 801,
+      "main": "Clouds",
+      "description": "zachmurzenie małe",
+      "icon": "02d"
+    }
+  ],
+  "base": "stations",
+  "main": {
+    "temp": 17.24,
+    "feels_like": 16.81,
+    "temp_min": 15.9,
+    "temp_max": 18.4,
+    "pressure": 1013,
+    "humidity": 62,
+    "sea_level": 1013,
+    "grnd_level": 988
+  },
+  "visibility": 10000,
+  "wind": {
+    "speed": 3.6,
+    "deg": 240,
+    "gust": 5.2
+  },
+  "clouds": {
+    "all": 20
+  },
+  "dt": 1765281120,
+  "sys": {
+    "type": 1,
+    "id": 1701,
+    "country": "PL",
+    "sunrise": 1765261200,
+    "sunset": 1765291500
+  },
+  "timezone": 3600,
+  "id": 757026,
+  "name": "Tarnów",
+  "cod": 200
+}
